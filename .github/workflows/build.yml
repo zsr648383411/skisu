@@ -1,0 +1,95 @@
+name: Build S10 G9730 Kernel
+
+# 分两步验证：
+#   step1  BUILD_MODE=stock   → 纯净内核，只验证「能开机」
+#   step2  BUILD_MODE=sukisu  → 在验证过的基线上叠加 SukiSU-Nova
+on:
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: '构建模式'
+        required: true
+        default: stock
+        type: choice
+        options:
+          - stock      # 纯净基线：验证能开机，无 root
+          - sukisu     # 内建 SukiSU-Nova root
+      enable_kpm:
+        description: '内建 KPM（仅 sukisu 模式有效；4.14 需额外回移，可能不稳定）'
+        required: false
+        default: false
+        type: boolean
+      ksu_version:
+        description: 'SukiSU-Nova 版本（tag/commit，留空=最新 tag；仅 sukisu 模式有效）'
+        required: false
+        default: ''
+        type: string
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/**'
+      - '.github/workflows/**'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: 编译 ${{ inputs.build_mode || 'stock' }} 内核
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+
+    steps:
+      - name: 检出本仓库
+        uses: actions/checkout@v4
+
+      - name: 释放磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost \
+                      "$AGENT_TOOLSDIRECTORY" || true
+          df -h /
+
+      # 工具链约 1.1GB，缓存后每次省 5-8 分钟
+      - name: 缓存工具链
+        uses: actions/cache@v4
+        with:
+          path: toolchain
+          key: s10-toolchain-llvm10.0.6-ndkr16b-v1
+
+      - name: 编译内核
+        env:
+          BUILD_MODE: ${{ inputs.build_mode || 'stock' }}
+          ENABLE_KPM: ${{ inputs.enable_kpm || 'false' }}
+          KSU_VERSION: ${{ inputs.ksu_version || '' }}
+        run: bash scripts/build.sh
+
+      - name: 汇总结果
+        run: |
+          echo "### 构建结果" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 模式: \`${{ inputs.build_mode || 'stock' }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 产物: \`$(basename "${AK3_ZIP:-unknown}")\`" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ inputs.build_mode || 'stock' }}" = "stock" ]; then
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "> 这是**纯净基线**包，刷入后没有 root 属正常。确认能开机后，再用 \`sukisu\` 模式重跑。" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: 上传刷机包
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.build_mode || 'stock' }}-kernel
+          path: |
+            S10-G9730-*.zip
+            build.log
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 编译失败时上传日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-failed
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 7
